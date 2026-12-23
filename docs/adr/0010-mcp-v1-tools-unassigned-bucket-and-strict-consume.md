@@ -16,4 +16,15 @@ Contract details:
 - A call over the limit gets a normal tool error saying that nothing was changed and to try again in a minute, not an HTTP 429, which the MCP SDK's client turns into a generic transport error.
 - A repeated add or consume counts twice. Both are marked as not idempotent, and their descriptions tell the client to check `list_pantry_items` before repeating a call whose outcome is unclear. Request IDs were rejected because they need storage and rely on the model reusing the same one, and ignoring identical calls close together was rejected because it would drop real repeats.
 
+## Logging and unexpected errors
+
+The MCP SDK catches anything a tool throws and sends the raw message to the chat client, so Next.js's `onRequestError` hook never sees it. For a failed query, Drizzle's message includes the SQL values, such as item names. One wrapper around all four tools therefore handles logging, error reporting and the text the client sees:
+
+- An unexpected error returns a fixed text, never the real message. For add and consume, it says the change may or may not have been saved and to check `list_pantry_items` before trying again.
+- Unexpected errors are reported to GlitchTip. For a failed query, the log and the report get the Postgres message, code and stack plus the SQL without its values. Postgres's `detail` field is left out because it can quote values.
+- Every call that reaches a tool logs one line with the tool name, household ID, duration and outcome. Item names, amounts and the user ID are left out, and so is `client_id`, which is the same for every app. Calls over the rate limit log one line per household per minute.
+- Input that fails a tool's schema is rejected by the SDK before the wrapper runs, so it isn't logged.
+
+Sentry's ready-made MCP wrapper was rejected: it reports the raw error, and is mostly built for tracing, which Hyllan has turned off.
+
 These tools were designed before stock status gained its fourth value, Empty (see [CONTEXT.md](../../CONTEXT.md)). `status` should follow the current four values. Whether `list_low_stock_items` should also return Out of stock items was not settled.
