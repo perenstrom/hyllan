@@ -8,6 +8,8 @@ OAuth access tokens have the same JWT structure and signing key as normal sessio
 
 The endpoint is `/mcp` on the app's own domain. It only accepts tokens with a `client_id` claim, which website session tokens lack. That approximates the audience check the MCP spec requires: GoTrue accepts a `resource` parameter but doesn't put it in the token's audience.
 
+A request without a valid token gets a 401. Tokens that can't be ours are rejected without calling GoTrue: any that aren't ES256, have no key ID, or have a key ID missing from the cached keys. An unknown key ID refreshes the cached keys at most about once a minute, so key rotation still works. Supabase's `getClaims` alone isn't enough here, because it calls GoTrue for each of those cases and would turn a flood of junk tokens into a flood of GoTrue requests. There is no limit per IP address, since requests from a hosted chat app may share a few addresses across many households.
+
 ## Consequences
 
 - GoTrue compares redirect addresses exactly, including the port, so the seed lists each supported app's addresses and a new app needs a new release. v1 lists Claude, Claude Code (with its callback port fixed to 8787, which Cursor also uses), Cursor and VS Code:
