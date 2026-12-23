@@ -10,6 +10,8 @@ The endpoint is `/mcp` on the app's own domain. It only accepts tokens with a `c
 
 A request without a valid token gets a 401. Tokens that can't be ours are rejected without calling GoTrue: any that aren't ES256, have no key ID, or have a key ID missing from the cached keys. An unknown key ID refreshes the cached keys at most about once a minute, so key rotation still works. Supabase's `getClaims` alone isn't enough here, because it calls GoTrue for each of those cases and would turn a flood of junk tokens into a flood of GoTrue requests. There is no limit per IP address, since requests from a hosted chat app may share a few addresses across many households.
 
+If GoTrue's keys can't be fetched or the database is down, the answer is a 503 and an error report, because a 401 could make chat apps ask people to log in again when the fault is Hyllan's. A valid token whose account has been deleted gets a 401. Failed checks log only a reason, never any part of the token. Missing and expired tokens are routine and log at `debug`; the rest log at `info`.
+
 ## Consequences
 
 - GoTrue compares redirect addresses exactly, including the port, so the seed lists each supported app's addresses and a new app needs a new release. v1 lists Claude, Claude Code (with its callback port fixed to 8787, which Cursor also uses), Cursor and VS Code:
