@@ -12,5 +12,8 @@ Contract details:
 - `amount` is always the input change, and `quantity` is always an item's total. Both are JSON numbers.
 - `unit` on add is optional and defaults to `count`. New items get no minimum quantity.
 - Errors are `isError: true` with plain text mirroring the app's own copy, and no machine-readable code.
+- Each household gets 120 tool calls per minute, shared by all four tools and every connected chat app. This is a safety limit against a looping client, not a quota; it is set high enough for a chat client to add a whole pantry item by item. The count lives in the app process's memory, so it resets on deploy and would need rethinking if Hyllan ever ran several app processes. The number is fixed in code.
+- A call over the limit gets a normal tool error saying that nothing was changed and to try again in a minute, not an HTTP 429, which the MCP SDK's client turns into a generic transport error.
+- A repeated add or consume counts twice. Both are marked as not idempotent, and their descriptions tell the client to check `list_pantry_items` before repeating a call whose outcome is unclear. Request IDs were rejected because they need storage and rely on the model reusing the same one, and ignoring identical calls close together was rejected because it would drop real repeats.
 
 These tools were designed before stock status gained its fourth value, Empty (see [CONTEXT.md](../../CONTEXT.md)). `status` should follow the current four values. Whether `list_low_stock_items` should also return Out of stock items was not settled.
