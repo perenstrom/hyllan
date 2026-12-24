@@ -149,6 +149,9 @@ services:
       # NEXT_PUBLIC_SUPABASE_URL, so a plain `environment:` entry is enough
       # (see src/lib/supabase/internal-fetch.ts, PER-272).
       GOTRUE_API_INTERNAL_URL: http://auth:9999
+      # GoTrue's public address, which /mcp's metadata sends chat apps to.
+      # Also a build arg above, but build args don't reach the running app.
+      GOTRUE_API_EXTERNAL_URL: ${GOTRUE_API_EXTERNAL_URL}
     healthcheck:
       test:
         [
