@@ -228,8 +228,14 @@ export function parsePantryItemInput(
   };
 }
 
-export type PantryItemStockStatus =
-  "in-stock" | "low-stock" | "out-of-stock" | "empty";
+export const STOCK_STATUSES = [
+  "in-stock",
+  "low-stock",
+  "out-of-stock",
+  "empty",
+] as const;
+
+export type PantryItemStockStatus = (typeof STOCK_STATUSES)[number];
 
 // Answers "do I need to restock this?" (CONTEXT.md "Stock status", ADR 0004
 // as amended by PER-325) — mutually exclusive by construction. A zeroed

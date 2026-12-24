@@ -9,4 +9,15 @@ Sentry.init({
   // deployment doc), so tracing/replay integrations are intentionally not
   // configured here — error reporting only.
   tracesSampleRate: 0,
+  // The SDK copies the request's headers onto every report and only drops
+  // cookies itself, so /mcp's bearer tokens would be sent along (ADR 0009).
+  beforeSend(event) {
+    const headers = event.request?.headers ?? {};
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === "authorization") {
+        delete headers[name];
+      }
+    }
+    return event;
+  },
 });
