@@ -22,9 +22,10 @@ Contract details:
 The MCP SDK catches anything a tool throws and sends the raw message to the chat client, so Next.js's `onRequestError` hook never sees it. For a failed query, Drizzle's message includes the SQL values, such as item names. One wrapper around all four tools therefore handles logging, error reporting and the text the client sees:
 
 - An unexpected error returns a fixed text, never the real message. For add and consume, it says the change may or may not have been saved and to check `list_pantry_items` before trying again.
-- Unexpected errors are reported to GlitchTip. For a failed query, the log and the report get the Postgres message, code and stack plus the SQL without its values. Postgres's `detail` field is left out because it can quote values.
+- Unexpected errors are reported to GlitchTip. For a failed query, the log and the report get the Postgres message, code and stack plus the SQL without its values. Postgres's `detail` field is left out because it can quote values. The request body, which Sentry attaches to reports by default, is dropped for `/mcp` because it holds the tool's input.
 - Every call that reaches a tool logs one line with the tool name, household ID, duration and outcome. Item names, amounts and the user ID are left out, and so is `client_id`, which is the same for every app. Calls over the rate limit log one line per household per minute.
 - Input that fails a tool's schema is rejected by the SDK before the wrapper runs, so it isn't logged.
+- Requests and messages the SDK itself rejects are logged at `warn` through its `onerror` callbacks, with the parts that quote the request left out.
 
 Sentry's ready-made MCP wrapper was rejected: it reports the raw error, and is mostly built for tracing, which Hyllan has turned off.
 

@@ -33,6 +33,15 @@ afterAll(async () => {
   vi.unstubAllEnvs();
 });
 
+function takeReports() {
+  return received
+    .splice(0)
+    .flatMap((body) => body.split("\n"))
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((item) => item.exception);
+}
+
 it("leaves the bearer token out of error reports", async () => {
   await Sentry.withIsolationScope(async (scope) => {
     scope.setSDKProcessingMetadata({
@@ -50,14 +59,30 @@ it("leaves the bearer token out of error reports", async () => {
   });
   await Sentry.flush(2000);
 
-  // Only the request part: the stack trace quotes this file's own source.
-  const reports = received
-    .flatMap((body) => body.split("\n"))
-    .filter(Boolean)
-    .map((line) => JSON.parse(line))
-    .filter((item) => item.exception);
+  const reports = takeReports();
   expect(reports).toHaveLength(1);
   expect(reports[0].request.headers).toEqual({
     "user-agent": "test-chat-app",
   });
+});
+
+it.each([
+  ["leaves out", "/mcp", undefined],
+  ["keeps", "/other", '{"name":"Rice"}'],
+])("%s the request body in reports from %s", async (_, path, data) => {
+  await Sentry.withIsolationScope(async (scope) => {
+    scope.setSDKProcessingMetadata({
+      normalizedRequest: {
+        method: "POST",
+        url: `https://app.example.com${path}`,
+        data: '{"name":"Rice"}',
+      },
+    });
+    Sentry.captureException(new Error("database down"));
+  });
+  await Sentry.flush(2000);
+
+  const reports = takeReports();
+  expect(reports).toHaveLength(1);
+  expect(reports[0].request.data).toBe(data);
 });

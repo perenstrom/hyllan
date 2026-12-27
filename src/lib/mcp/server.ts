@@ -11,6 +11,7 @@ import {
   listPantryItems,
   type PantryItemWithLocations,
 } from "@/lib/pantry-items";
+import { runTool } from "./run-tool";
 
 // The shape every tool returns a pantry item in (ADR 0010): the total with
 // no Location breakdown, and no internal ids.
@@ -21,6 +22,8 @@ const pantryItemSchema = z.object({
   minimumQuantity: z.number().nullable(),
   status: z.enum(STOCK_STATUSES),
 });
+
+const pantryItemListSchema = z.object({ items: z.array(pantryItemSchema) });
 
 function toToolItem(
   item: PantryItemWithLocations,
@@ -46,17 +49,21 @@ export function createMcpServer(householdId: string): McpServer {
       title: "List pantry items",
       description:
         "List everything in the household's pantry. quantity is the item's total, in its own unit. minimumQuantity is the least the household wants on hand, or null if they don't restock the item. status says whether it needs restocking: low-stock (below the minimum) and out-of-stock (none left) do; in-stock and empty (none left, but not restocked) don't.",
-      outputSchema: z.object({ items: z.array(pantryItemSchema) }),
+      outputSchema: pantryItemListSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async () => {
-      const items = await listPantryItems(db, householdId);
-      const output = { items: items.map(toToolItem) };
-      return {
-        content: [{ type: "text", text: JSON.stringify(output) }],
-        structuredContent: output,
-      };
-    },
+    () =>
+      runTool(
+        {
+          tool: "list_pantry_items",
+          householdId,
+          outputSchema: pantryItemListSchema,
+        },
+        async () => {
+          const items = await listPantryItems(db, householdId);
+          return { items: items.map(toToolItem) };
+        },
+      ),
   );
 
   return server;
