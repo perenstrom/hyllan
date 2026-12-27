@@ -4,11 +4,11 @@ import {
   OAuthErrorCode,
 } from "@modelcontextprotocol/server";
 import * as Sentry from "@sentry/nextjs";
-import { DrizzleQueryError } from "drizzle-orm";
 import { errors, jwtVerify, type JWTPayload } from "jose";
 import { z } from "zod";
 
 import { db } from "@/db/client";
+import { withoutQueryValues } from "@/lib/db-errors";
 import { getHouseholdForUser } from "@/lib/household";
 import { logger } from "@/lib/logger";
 import {
@@ -125,11 +125,7 @@ export async function authenticate(
     household = await getHouseholdForUser(db, claims.sub!);
   } catch (error) {
     logger.error({ reason: "database-unavailable" }, "mcp: token check failed");
-    // Drizzle's wrapper quotes the query's values in its message; the
-    // Postgres error underneath doesn't.
-    Sentry.captureException(
-      error instanceof DrizzleQueryError ? error.cause : error,
-    );
+    Sentry.captureException(withoutQueryValues(error));
     return unavailable();
   }
   // Deleting an account deletes its household with it (ADR 0002).
