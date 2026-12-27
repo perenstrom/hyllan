@@ -7,7 +7,7 @@ import {
   activeStatusFilterCount,
   isDefaultStatusFilter,
   STOCK_STATUS_LABELS,
-  type PantryItemStockStatus,
+  STOCK_STATUSES,
   type PantryStatusFilter,
 } from "@/lib/pantry-item";
 
@@ -15,13 +15,6 @@ type Props = {
   filter: PantryStatusFilter;
   onChange: (filter: PantryStatusFilter) => void;
 };
-
-const STATUS_OPTIONS: PantryItemStockStatus[] = [
-  "in-stock",
-  "low-stock",
-  "out-of-stock",
-  "empty",
-];
 
 const PANEL_CLASS =
   "z-30 w-40 rounded-lg border border-zinc-200 bg-white p-2 text-sm shadow-lg dark:border-zinc-800 dark:bg-zinc-900";
@@ -36,7 +29,7 @@ export function StatusFilterDropdown({ filter, onChange }: Props) {
   // default (ADR 0004, PER-251) — "Status" alone otherwise.
   const label = isDefaultStatusFilter(filter)
     ? "Status"
-    : `Status (${activeStatusFilterCount(filter)}/${STATUS_OPTIONS.length})`;
+    : `Status (${activeStatusFilterCount(filter)}/${STOCK_STATUSES.length})`;
 
   return (
     <Popover.Root>
@@ -52,7 +45,7 @@ export function StatusFilterDropdown({ filter, onChange }: Props) {
 
       <Popover.Portal>
         <Popover.Content align="end" sideOffset={8} className={PANEL_CLASS}>
-          {STATUS_OPTIONS.map((status) => (
+          {STOCK_STATUSES.map((status) => (
             <label
               key={status}
               className="flex items-center gap-2 rounded px-2 py-2.5 text-zinc-700 sm:py-1.5 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"

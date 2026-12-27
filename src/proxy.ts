@@ -41,5 +41,9 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|auth/v1).*)"],
+  // /mcp and the metadata that points to it are for chat apps, which send a
+  // bearer token and no session cookie (src/lib/mcp/authenticate.ts).
+  matcher: [
+    "/((?!_next/static|_next/image|favicon.ico|auth/v1|mcp$|\\.well-known/).*)",
+  ],
 };
