@@ -1,5 +1,6 @@
 // @vitest-environment node
 import path from "node:path";
+import { inspect } from "node:util";
 import { PGlite } from "@electric-sql/pglite";
 import {
   Client,
@@ -52,6 +53,8 @@ describe("/mcp", () => {
   let signingKey: SigningKey;
   let handle: (request: Request) => Promise<Response>;
   let getMetadata: () => Response;
+  let householdId: string;
+  let otherHouseholdId: string;
 
   beforeAll(async () => {
     // GoTrue owns and migrates auth.users itself — see
@@ -68,6 +71,8 @@ describe("/mcp", () => {
       .insert(households)
       .values([{ userId: USER_ID }, { userId: OTHER_USER_ID }])
       .returning();
+    householdId = household.id;
+    otherHouseholdId = otherHousehold.id;
 
     const fridge = await addLocation(db, household.id, "Fridge");
     const seed = [
@@ -138,16 +143,20 @@ describe("/mcp", () => {
   }
 
   // What the SDK's client hides: the raw status and headers.
-  function post(authorization?: string) {
+  function post(
+    authorization?: string,
+    body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    contentType = "application/json",
+  ) {
     return handle(
       new Request(MCP_URL, {
         method: "POST",
         headers: {
-          "content-type": "application/json",
+          "content-type": contentType,
           accept: "application/json, text/event-stream",
           ...(authorization ? { authorization } : {}),
         },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        body,
       }),
     );
   }
@@ -225,6 +234,290 @@ describe("/mcp", () => {
         ]);
       },
     );
+  });
+
+  describe("logging tool calls", () => {
+    it("logs one line per call, without saying who called or what was returned", async () => {
+      const client = await connect(
+        await signingKey.signToken({ sub: USER_ID }),
+      );
+
+      await client.callTool({ name: "list_pantry_items" });
+
+      expect(mocks.log.info.mock.calls).toEqual([
+        [
+          {
+            tool: "list_pantry_items",
+            householdId,
+            durationMs: expect.any(Number),
+            outcome: "ok",
+          },
+          "mcp: tool call",
+        ],
+      ]);
+      expect(mocks.log.warn).not.toHaveBeenCalled();
+      expect(mocks.log.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("an unexpected error in a tool", () => {
+    const LISTING_FAILED =
+      "Something went wrong in Hyllan. Try again in a moment.";
+
+    // Everything a log line or report could draw on, including the message,
+    // stack, cause and non-enumerable properties of any error in it.
+    function everythingRecorded() {
+      return inspect(
+        [
+          ...Object.values(mocks.log).map((log) => log.mock.calls),
+          mocks.captureException.mock.calls,
+        ],
+        { depth: null, showHidden: true, maxStringLength: null },
+      );
+    }
+
+    async function listPantryItems() {
+      const client = await connect(
+        await signingKey.signToken({ sub: USER_ID }),
+      );
+      return client.callTool({ name: "list_pantry_items" });
+    }
+
+    it("keeps pantry data out of the result, the logs and the report when a query fails", async () => {
+      // Reading any item raises an error whose detail quotes its name, as
+      // Postgres's own constraint errors do.
+      await pglite.exec(`
+        ALTER TABLE pantry_items RENAME TO real_pantry_items;
+        CREATE FUNCTION fail_reading(name text) RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE EXCEPTION 'pantry is unreadable' USING
+            ERRCODE = 'XX001',
+            DETAIL = 'Failing row contains (' || name || ').';
+        END $$;
+        CREATE VIEW pantry_items AS
+          SELECT * FROM real_pantry_items WHERE fail_reading(name);
+      `);
+      let result;
+      try {
+        result = await listPantryItems();
+      } finally {
+        await pglite.exec(`
+          DROP VIEW pantry_items;
+          DROP FUNCTION fail_reading;
+          ALTER TABLE real_pantry_items RENAME TO pantry_items;
+        `);
+      }
+
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: LISTING_FAILED }],
+      });
+      expect(result.structuredContent).toBeUndefined();
+
+      const expectedError = expect.objectContaining({
+        message: "pantry is unreadable",
+        code: "XX001",
+        query: expect.stringMatching(/^select .* where .*\$1/),
+        stack: expect.stringContaining("pantry is unreadable"),
+      });
+      expect(mocks.log.error.mock.calls).toEqual([
+        [
+          {
+            tool: "list_pantry_items",
+            householdId,
+            durationMs: expect.any(Number),
+            outcome: "unexpected",
+            err: expectedError,
+          },
+          "mcp: tool call",
+        ],
+      ]);
+      expect(mocks.log.info).not.toHaveBeenCalled();
+      expect(mocks.captureException.mock.calls).toEqual([
+        [
+          expectedError,
+          {
+            tags: { tool: "list_pantry_items" },
+            extra: {
+              code: "XX001",
+              query: expect.stringMatching(/^select .* where .*\$1/),
+            },
+          },
+        ],
+      ]);
+
+      const recorded = everythingRecorded();
+      expect(recorded).toContain("pantry is unreadable");
+      for (const leak of ["Rice", "Failing row", "params", USER_ID]) {
+        expect(recorded).not.toContain(leak);
+        expect(JSON.stringify(result)).not.toContain(leak);
+      }
+    });
+
+    it("covers output that doesn't match the tool's schema", async () => {
+      await pglite.exec(
+        `UPDATE pantry_items SET minimum_quantity = 'NaN' WHERE name = 'Rice'`,
+      );
+      let result;
+      try {
+        result = await listPantryItems();
+      } finally {
+        await pglite.exec(
+          `UPDATE pantry_items SET minimum_quantity = 1 WHERE name = 'Rice'`,
+        );
+      }
+
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: LISTING_FAILED }],
+      });
+      expect(mocks.captureException).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("rate limit", () => {
+    const RATE_LIMITED = {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: "Too many requests. Nothing was changed. Wait a minute, then try again.",
+        },
+      ],
+    };
+
+    async function connectAs(userId: string) {
+      const client = await connect(await signingKey.signToken({ sub: userId }));
+      return () => client.callTool({ name: "list_pantry_items" });
+    }
+
+    async function useUpLimit(call: () => Promise<{ isError?: boolean }>) {
+      for (let i = 0; i < 120; i++) {
+        expect((await call()).isError).toBeFalsy();
+      }
+    }
+
+    it("turns away a household's 121st call within a minute, but no other household's", async () => {
+      const call = await connectAs(USER_ID);
+      const callFromAnotherApp = await connectAs(USER_ID);
+      const callAsOther = await connectAs(OTHER_USER_ID);
+      await useUpLimit(call);
+
+      expect(await call()).toMatchObject(RATE_LIMITED);
+      expect(await callFromAnotherApp()).toMatchObject(RATE_LIMITED);
+      expect((await callAsOther()).isError).toBeFalsy();
+    });
+
+    it("counts any minute, not just whole ones", async () => {
+      const call = await connectAs(USER_ID);
+      await call();
+      advanceClock(50_000);
+      for (let i = 0; i < 119; i++) {
+        await call();
+      }
+
+      advanceClock(11_000);
+
+      // Only the very first call is more than a minute old.
+      expect((await call()).isError).toBeFalsy();
+      expect(await call()).toMatchObject(RATE_LIMITED);
+    });
+
+    it("lets a household back in after a minute, even if it kept trying", async () => {
+      const call = await connectAs(USER_ID);
+      await useUpLimit(call);
+      advanceClock(30_000);
+      expect(await call()).toMatchObject(RATE_LIMITED);
+
+      advanceClock(31_000);
+
+      expect((await call()).isError).toBeFalsy();
+    });
+
+    it("doesn't count connecting or listing tools", async () => {
+      const token = await signingKey.signToken({ sub: USER_ID });
+      for (let i = 0; i < 121; i++) {
+        expect((await postToken(token)).status).toBe(200);
+      }
+
+      const call = await connectAs(USER_ID);
+
+      expect((await call()).isError).toBeFalsy();
+    });
+
+    it("logs one warning per household per minute", async () => {
+      const call = await connectAs(USER_ID);
+      const callAsOther = await connectAs(OTHER_USER_ID);
+      await useUpLimit(call);
+      await useUpLimit(callAsOther);
+      mocks.log.info.mockClear();
+      const warning = (id: string) => [
+        { tool: "list_pantry_items", householdId: id },
+        "mcp: rate limit exceeded",
+      ];
+
+      await call();
+      await call();
+      await callAsOther();
+      await callAsOther();
+
+      expect(mocks.log.warn.mock.calls).toEqual([
+        warning(householdId),
+        warning(otherHouseholdId),
+      ]);
+      expect(mocks.log.info).not.toHaveBeenCalled();
+      expect(mocks.log.error).not.toHaveBeenCalled();
+
+      advanceClock(61_000);
+      await useUpLimit(call);
+      await call();
+
+      expect(mocks.log.warn).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("requests the SDK rejects", () => {
+    async function send(body: string, contentType?: string) {
+      const token = await signingKey.signToken({ sub: USER_ID });
+      return post(`Bearer ${token}`, body, contentType);
+    }
+
+    it("are logged as warnings", async () => {
+      expect((await send("{}", "text/plain")).status).toBe(415);
+
+      expect(mocks.log.warn.mock.calls).toEqual([
+        [
+          {
+            householdId,
+            reason:
+              "Unsupported Media Type: Content-Type must be application/json",
+          },
+          "mcp: SDK error",
+        ],
+      ]);
+    });
+
+    it("are logged without quoting a body that isn't valid JSON", async () => {
+      expect((await send('{"name": Rice}')).status).toBe(400);
+
+      expect(mocks.log.warn.mock.calls).toEqual([
+        [{ householdId, reason: "Invalid JSON" }, "mcp: SDK error"],
+      ]);
+    });
+
+    it("are logged without quoting an unexpected message", async () => {
+      await send('{"jsonrpc":"2.0","id":9,"result":{"name":"Rice"}}');
+
+      expect(mocks.log.warn.mock.calls).toEqual([
+        [
+          {
+            householdId,
+            reason: "Received a response for an unknown message ID:",
+          },
+          "mcp: SDK error",
+        ],
+      ]);
+    });
   });
 
   it("keeps no session: a token works without connecting first", async () => {

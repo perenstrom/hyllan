@@ -18,6 +18,12 @@ Sentry.init({
         delete headers[name];
       }
     }
+    // It adds the request's body too, which for a tool call holds the names
+    // and amounts the chat app sent (ADR 0010).
+    const url = URL.parse(event.request?.url ?? "", "http://localhost");
+    if (event.request && url?.pathname === "/mcp") {
+      delete event.request.data;
+    }
     return event;
   },
 });

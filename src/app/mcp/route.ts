@@ -1,5 +1,6 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
 
+import { logger } from "@/lib/logger";
 import { authenticate } from "@/lib/mcp/authenticate";
 import { createMcpServer } from "@/lib/mcp/server";
 
@@ -12,7 +13,25 @@ async function handle(request: Request): Promise<Response> {
     return auth;
   }
 
-  const handler = createMcpHandler(() => createMcpServer(auth.householdId), {
+  const { householdId } = auth;
+  const onerror = (error: Error) => {
+    // Some of these quote the request, which can hold item names: JSON parse
+    // errors any part of it, and others a whole message at the end.
+    const reason =
+      error instanceof SyntaxError
+        ? "Invalid JSON"
+        : error.message.split("{")[0].trim();
+    logger.warn({ householdId, reason }, "mcp: SDK error");
+  };
+
+  const createServer = () => {
+    const server = createMcpServer(householdId);
+    // The handler and the server each report errors the other doesn't.
+    server.server.onerror = onerror;
+    return server;
+  };
+  const handler = createMcpHandler(createServer, {
+    onerror,
     // Subscriptions announce changes to the tool list, which never changes
     // here. Refusing them keeps chat apps from holding idle streams open.
     maxSubscriptions: 0,
