@@ -85,7 +85,7 @@ describe("consent page", () => {
     expect(screen.getByText("claude.ai")).toBeInTheDocument();
     expect(screen.getByText("user@example.com")).toBeInTheDocument();
     expect(
-      screen.getByText(/access isn.t limited to your pantry/),
+      screen.getByText(/see and change your pantry and your account details/),
     ).toBeInTheDocument();
   });
 

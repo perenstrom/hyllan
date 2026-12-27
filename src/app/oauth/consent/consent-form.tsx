@@ -35,8 +35,8 @@ export function ConsentForm({ authorizationId, email, returnHost }: Props) {
           account, <Strong>{email}</Strong>.
         </p>
         <p>
-          It will be able to see and change what&apos;s in your pantry. It acts
-          as you, so its access isn&apos;t limited to your pantry.
+          It will be able to see and change your pantry and your account
+          details.
         </p>
         <p>
           Only approve this if you just started it yourself. Chat apps you
