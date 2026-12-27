@@ -101,6 +101,9 @@ jobs:
         run: docker compose up -d --wait
       - if: needs.changes.outputs.code == 'true'
         run: npm run db:migrate
+      # Again, to prove that seeding the chat apps' OAuth client can repeat.
+      - if: needs.changes.outputs.code == 'true'
+        run: npm run db:migrate
       - if: needs.changes.outputs.code == 'true'
         run: npx playwright install --with-deps chromium
       - if: needs.changes.outputs.code == 'true'

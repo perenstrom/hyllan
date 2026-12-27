@@ -6,6 +6,7 @@
 import type { Page } from "@playwright/test";
 
 import { DEFAULT_SEED_ITEMS } from "@/db/seed-support";
+import { OAUTH_CLIENT_ID, OAUTH_REDIRECT_URIS } from "@/lib/mcp/oauth-client";
 import type { AddPantryItemInput } from "@/lib/pantry-items";
 import type { SeededContext } from "./seed";
 
@@ -25,8 +26,8 @@ export type Scenario = {
     | AddPantryItemInput[]
     | ((locationIds: Record<string, string>) => AddPantryItemInput[]);
   // A static route, or one computed from the seeded data (e.g. an item's
-  // id for the edit-item route).
-  route: string | ((ctx: SeededContext) => string);
+  // id for the edit-item route) or from something it has to set up first.
+  route: string | ((ctx: SeededContext) => string | Promise<string>);
   // Barcode registrations (ADR 0007) to create once the items exist, by
   // seeded item name, and name-lookup cache entries (ADR 0008) to pre-fill
   // — scan scenarios use these so their outcome doesn't depend on live
@@ -180,6 +181,28 @@ async function fakeCamera(page: Page, ean: string | null) {
     navigator.mediaDevices.enumerateDevices = async () => [];
   }, ean);
   await page.getByRole("button", { name: "Scan a barcode" }).click();
+}
+
+// Asks GoTrue for access the way a chat app does, and returns the consent
+// page it redirects to. Nothing here finishes the login, so any well-formed
+// PKCE challenge will do.
+async function startChatAppLogin(): Promise<string> {
+  const params = new URLSearchParams({
+    client_id: OAUTH_CLIENT_ID,
+    redirect_uri: OAUTH_REDIRECT_URIS[0],
+    response_type: "code",
+    code_challenge: "a".repeat(43),
+    code_challenge_method: "S256",
+  });
+  const response = await fetch(
+    `${process.env.GOTRUE_API_EXTERNAL_URL}/oauth/authorize?${params}`,
+    { redirect: "manual" },
+  );
+  const location = response.headers.get("location");
+  if (!location) {
+    throw new Error(`GoTrue refused the request: ${await response.text()}`);
+  }
+  return location;
 }
 
 export const SCENARIOS: Scenario[] = [
@@ -532,6 +555,19 @@ export const SCENARIOS: Scenario[] = [
   },
 
   { name: "account", seed: [], route: "/account" },
+  {
+    name: "chat-app-consent",
+    seed: [],
+    route: startChatAppLogin,
+    interactions: async (page) => {
+      await page.getByRole("button", { name: "Approve" }).waitFor();
+    },
+  },
+  {
+    name: "chat-app-consent-expired",
+    seed: [],
+    route: "/oauth/consent?authorization_id=expired",
+  },
 
   {
     name: "delete-account-dialog",

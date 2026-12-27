@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
+import { withNextPath } from "@/lib/next-path";
 import { createClient } from "@/lib/supabase/server";
 
 // Bundled with the Supabase client (not just the claims) since some callers
@@ -18,11 +19,12 @@ export const getSessionClaims = cache(async function getSessionClaims() {
 
 // Redirects to /login when signed out — the shape every page/action wants
 // except the root page, which renders a signed-out state in place instead
-// and so calls getSessionClaims() directly.
-export async function requireSessionClaims() {
+// and so calls getSessionClaims() directly. `next` is the path to come back
+// to after logging in.
+export async function requireSessionClaims({ next = "/" } = {}) {
   const { supabase, claims } = await getSessionClaims();
   if (!claims) {
-    redirect("/login");
+    redirect(withNextPath("/login", next));
   }
   return { supabase, claims };
 }

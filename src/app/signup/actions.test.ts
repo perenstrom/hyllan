@@ -49,6 +49,25 @@ describe("signUp", () => {
     expect(redirectMock).toHaveBeenCalledWith("/");
   });
 
+  it.each([
+    ["/oauth/consent?authorization_id=abc"],
+    ["https://evil.example", "/"],
+  ])(
+    "continues to %s only if it is within the app",
+    async (next, to = next) => {
+      signUpMock.mockResolvedValue({
+        data: { user: { id: "user-1" } },
+        error: null,
+      });
+      const formData = formDataOf("new@example.com", "hunter22");
+      formData.set("next", next);
+
+      await signUp(undefined, formData);
+
+      expect(redirectMock).toHaveBeenCalledWith(to);
+    },
+  );
+
   it("does not create a household or redirect when signup fails", async () => {
     signUpMock.mockResolvedValue({
       data: { user: null },

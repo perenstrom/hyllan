@@ -89,6 +89,11 @@ services:
       GOTRUE_JWT_EXP: 3600
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      # Lets chat apps log in for /mcp (ADR 0009). Without the issuer,
+      # GoTrue publishes relative endpoint addresses that they can't use.
+      GOTRUE_JWT_ISSUER: ${GOTRUE_API_EXTERNAL_URL}
+      GOTRUE_OAUTH_SERVER_ENABLED: "true"
+      GOTRUE_OAUTH_SERVER_AUTHORIZATION_PATH: /oauth/consent
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
       # Resend's SMTP relay (see PER-263) — each Coolify app sets its own

@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { db } from "@/db/client";
 import { createHouseholdForUser } from "@/lib/household";
+import { nextPath } from "@/lib/next-path";
 import { parseCredentials } from "@/lib/parse-credentials";
 import { createClient } from "@/lib/supabase/server";
 
@@ -27,5 +28,5 @@ export async function signUp(
 
   await createHouseholdForUser(db, data.user.id);
 
-  redirect("/");
+  redirect(nextPath(formData.get("next")));
 }

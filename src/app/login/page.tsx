@@ -2,11 +2,17 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect } from "react";
+import { use, useActionState, useEffect } from "react";
 
 import { logIn } from "./log-in";
+import { nextPath, withNextPath } from "@/lib/next-path";
 
-export default function LogInPage() {
+type Props = {
+  searchParams: Promise<{ next?: string | string[] }>;
+};
+
+export default function LogInPage({ searchParams }: Props) {
+  const next = nextPath(use(searchParams).next);
   const router = useRouter();
   const [state, formAction, pending] = useActionState(logIn, undefined);
 
@@ -15,9 +21,9 @@ export default function LogInPage() {
       // Cookies are already set (browser client's cookie storage); refresh
       // so Server Components pick up the new session before navigating.
       router.refresh();
-      router.push("/");
+      router.push(next);
     }
-  }, [state, router]);
+  }, [state, router, next]);
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center bg-zinc-50 px-6 dark:bg-black">
@@ -83,7 +89,7 @@ export default function LogInPage() {
 
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
           Don&apos;t have an account?{" "}
-          <Link href="/signup" className="underline">
+          <Link href={withNextPath("/signup", next)} className="underline">
             Sign up
           </Link>
         </p>

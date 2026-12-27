@@ -28,11 +28,11 @@ Requires Node 24 (see `.nvmrc`) and Docker.
 
 Open [http://localhost:3000](http://localhost:3000). [http://localhost:3000/api/health](http://localhost:3000/api/health) reports `{"status":"healthy"}` once it can query Postgres, `{"status":"unhealthy"}` (503) otherwise.
 
-GoTrue runs standalone (not the full Supabase bundle) against the same Postgres instance, under its own `supabase_auth_admin` role — see `docker/postgres-init/`. Its `auth.users` table is created and migrated by GoTrue itself; Hyllan's own schema only references it via foreign key (`src/db/schema/auth.ts`) and never writes to it.
+GoTrue runs standalone (not the full Supabase bundle) against the same Postgres instance, under its own `supabase_auth_admin` role — see `docker/postgres-init/`. Its `auth.users` table is created and migrated by GoTrue itself; Hyllan's own schema only references it via foreign key (`src/db/schema/auth.ts`). Hyllan writes directly to GoTrue's tables in two places: deleting an account removes its `auth.users` row (`src/lib/account.ts`), and `npm run db:migrate` registers the chat apps' OAuth client in `auth.oauth_clients` (`src/db/seed-oauth-client.ts`).
 
 The app talks to GoTrue via `@supabase/ssr` (`src/lib/supabase/`), with `NEXT_PUBLIC_SUPABASE_URL` pointing at the app's own origin rather than GoTrue directly: since standalone GoTrue has no Kong in front of it, `next.config.ts` rewrites `/auth/v1/*` to `GOTRUE_API_EXTERNAL_URL`, playing Kong's usual path-prefixing role. `src/proxy.ts` refreshes the session (rotating GoTrue's refresh token) on every page request — required because Server Components can only read cookies, not set them. Server-side auth calls (`src/proxy.ts`, `src/lib/auth.ts`) skip that public rewrite when `GOTRUE_API_INTERNAL_URL` is set (staging/production — see `.env.example`), hitting GoTrue directly over the internal Docker network instead (`src/lib/supabase/internal-fetch.ts`, PER-272).
 
-Chat apps connect to `/mcp` instead, with an OAuth access token rather than a session cookie, so `src/proxy.ts` skips it and `src/lib/mcp/authenticate.ts` checks the token (ADR 0009, ADR 0010). There is no way to log in from a chat app yet.
+Chat apps connect to `/mcp` instead, with an OAuth access token rather than a session cookie, so `src/proxy.ts` skips it and `src/lib/mcp/authenticate.ts` checks the token (ADR 0009, ADR 0010). GoTrue's own OAuth server handles the login: it sends the person to `/oauth/consent` to approve or deny the app. All chat apps share one client ID, in `src/lib/mcp/oauth-client.ts` along with the redirect addresses it allows. The app doesn't show people these connection details yet.
 
 **Forgot/reset password** (`/forgot-password`, `/reset-password`) goes through GoTrue's `/recover` endpoint, which fails outright without SMTP configured — staging and production have real SMTP (PER-263), but local dev doesn't. Locally, GoTrue's Send Email Hook stands in for it instead: `compose.yaml`'s `auth` service posts the email payload to `src/app/api/auth/send-email-hook/route.ts` (verified via `src/lib/webhook-signature.ts`) rather than sending mail, and that route just logs the link a real email would have contained — copy it from `npm run dev`'s own terminal output to continue the flow by hand.
 
@@ -56,7 +56,7 @@ Signup/password-reset emails won't arrive in this mode: GoTrue's send-email hook
 ## Database
 
 - `npm run db:generate` — diff `src/db/schema/app.ts` against the existing migrations and write a new one under `drizzle/`
-- `npm run db:migrate` — apply pending migrations to `DATABASE_URL`
+- `npm run db:migrate` — apply pending migrations to `DATABASE_URL`, then register or update the chat apps' OAuth client in GoTrue's `auth.oauth_clients`. Needs GoTrue to have started at least once, and is safe to re-run.
 - `npm run db:seed` — dev-only: creates a `dev@example.com` / `development` account (via GoTrue's `/signup`, same as a real signup) with a household and a handful of pantry items, so there's something to look at right after `npm run dev`. Safe to re-run — it skips item seeding if the account already has items.
 
 ## Screenshots
