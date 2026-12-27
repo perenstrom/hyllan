@@ -34,10 +34,7 @@ export function ConsentForm({ authorizationId, email, returnHost }: Props) {
           A chat app at <Strong>{returnHost}</Strong> wants to use your Hyllan
           account, <Strong>{email}</Strong>.
         </p>
-        <p>
-          It will be able to see and change your pantry and your account
-          details.
-        </p>
+        <p>It will be able to see and change what&apos;s in your pantry.</p>
         <p>
           Only approve this if you just started it yourself. Chat apps you
           connect later may not ask again.

@@ -85,8 +85,9 @@ describe("consent page", () => {
     expect(screen.getByText("claude.ai")).toBeInTheDocument();
     expect(screen.getByText("user@example.com")).toBeInTheDocument();
     expect(
-      screen.getByText(/see and change your pantry and your account details/),
+      screen.getByText(/see and change what's in your pantry/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/\bonly\b.*pantry/i)).not.toBeInTheDocument();
   });
 
   it("sends a signed-out person to log in and come back", async () => {
