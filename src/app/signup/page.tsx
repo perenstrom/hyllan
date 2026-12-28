@@ -1,11 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { use, useActionState } from "react";
 
 import { signUp } from "./actions";
+import { nextPath, withNextPath } from "@/lib/next-path";
 
-export default function SignUpPage() {
+type Props = {
+  searchParams: Promise<{ next?: string | string[] }>;
+};
+
+export default function SignUpPage({ searchParams }: Props) {
+  const next = nextPath(use(searchParams).next);
   const [state, formAction, pending] = useActionState(signUp, undefined);
 
   return (
@@ -17,6 +23,8 @@ export default function SignUpPage() {
         <h1 className="text-xl font-semibold text-black dark:text-zinc-50">
           Create your account
         </h1>
+
+        <input type="hidden" name="next" value={next} />
 
         <div className="flex flex-col gap-1">
           <label
@@ -64,7 +72,7 @@ export default function SignUpPage() {
 
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
           Already have an account?{" "}
-          <Link href="/login" className="underline">
+          <Link href={withNextPath("/login", next)} className="underline">
             Log in
           </Link>
         </p>

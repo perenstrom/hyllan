@@ -68,7 +68,7 @@ for (const scenario of SCENARIOS) {
         const page = await context.newPage();
         const route =
           typeof scenario.route === "function"
-            ? scenario.route(ctx!)
+            ? await scenario.route(ctx!)
             : scenario.route;
         await page.goto(route);
         // The destination route's loading.tsx (role="status", PER-272) can
