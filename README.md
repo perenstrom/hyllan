@@ -32,7 +32,7 @@ GoTrue runs standalone (not the full Supabase bundle) against the same Postgres 
 
 The app talks to GoTrue via `@supabase/ssr` (`src/lib/supabase/`), with `NEXT_PUBLIC_SUPABASE_URL` pointing at the app's own origin rather than GoTrue directly: since standalone GoTrue has no Kong in front of it, `next.config.ts` rewrites `/auth/v1/*` to `GOTRUE_API_EXTERNAL_URL`, playing Kong's usual path-prefixing role. `src/proxy.ts` refreshes the session (rotating GoTrue's refresh token) on every page request — required because Server Components can only read cookies, not set them. Server-side auth calls (`src/proxy.ts`, `src/lib/auth.ts`) skip that public rewrite when `GOTRUE_API_INTERNAL_URL` is set (staging/production — see `.env.example`), hitting GoTrue directly over the internal Docker network instead (`src/lib/supabase/internal-fetch.ts`, PER-272).
 
-Chat apps connect to `/mcp` instead, with an OAuth access token rather than a session cookie, so `src/proxy.ts` skips it and `src/lib/mcp/authenticate.ts` checks the token (ADR 0009, ADR 0010). GoTrue's own OAuth server handles the login: it sends the person to `/oauth/consent` to approve or deny the app. All chat apps share one client ID, in `src/lib/mcp/oauth-client.ts` along with the redirect addresses it allows. The Account page shows people these connection details, with steps for each app, and lets them disconnect every chat app at once.
+Chat apps connect to `/mcp` instead, with an OAuth access token rather than a session cookie, so `src/proxy.ts` skips it and `src/lib/mcp/authenticate.ts` checks the token (ADR 0009, ADR 0010). GoTrue's own OAuth server handles the login: it sends the person to `/oauth/consent` to approve or deny the app. All chat apps share one client ID, in `src/lib/mcp/oauth-client.ts` along with the redirect addresses it allows. See "Chat apps" below for how people connect one.
 
 **Forgot/reset password** (`/forgot-password`, `/reset-password`) goes through GoTrue's `/recover` endpoint, which fails outright without SMTP configured — staging and production have real SMTP (PER-263), but local dev doesn't. Locally, GoTrue's Send Email Hook stands in for it instead: `compose.yaml`'s `auth` service posts the email payload to `src/app/api/auth/send-email-hook/route.ts` (verified via `src/lib/webhook-signature.ts`) rather than sending mail, and that route just logs the link a real email would have contained — copy it from `npm run dev`'s own terminal output to continue the flow by hand.
 
@@ -52,6 +52,14 @@ The phone has to trust the CA once (`.certs/hyllan-dev-ca.crt`):
 - **Android:** copy the `.crt` to the phone, then Settings → Security → Encryption & credentials → Install a certificate → CA certificate.
 
 Signup/password-reset emails won't arrive in this mode: GoTrue's send-email hook (`compose.yaml`) calls the app over plain http, which the HTTPS dev server doesn't answer. Sign in with an existing account (e.g. `npm run db:seed`'s) instead.
+
+## Chat apps
+
+People can see and change what's in their pantry from Claude, Claude Code, Cursor (now also called Grok Build) or VS Code. The "Connect a chat app" card on the Account page (`src/app/account/connect-chat-app.tsx`) shows the install's `/mcp` address, the client ID and the steps for each app. It works the same on self-hosted installs, with nothing extra to configure, but a chat app that connects from its own servers, such as Claude on the web, can only reach an install that is on the public internet.
+
+"Disconnect all chat apps" on the same card revokes access for every app at once, since they share one client ID and Hyllan can't tell them apart. An app may keep its access for up to an hour afterwards, until its token expires.
+
+Supporting another app means adding its redirect address to `src/lib/mcp/oauth-client.ts`, running `npm run db:migrate` to register it with GoTrue, and adding its steps to the card. See ADR 0009 for how the login works and ADR 0010 for what the tools do.
 
 ## Database
 
