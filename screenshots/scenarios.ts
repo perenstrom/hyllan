@@ -556,6 +556,31 @@ export const SCENARIOS: Scenario[] = [
 
   { name: "account", seed: [], route: "/account" },
   {
+    name: "account-chat-app-steps",
+    seed: [],
+    route: "/account",
+    interactions: async (page) => {
+      for (const summary of await page.locator("summary").all()) {
+        await summary.click();
+      }
+      // Clicking scrolls the page, which moves the sticky header.
+      await page.evaluate(() => window.scrollTo(0, 0));
+    },
+  },
+  {
+    name: "account-chat-apps-disconnected",
+    seed: [],
+    route: "/account",
+    interactions: async (page) => {
+      await page
+        .getByRole("button", { name: "Disconnect all chat apps" })
+        .click();
+      await page
+        .getByText("All chat apps disconnected.")
+        .waitFor({ state: "visible" });
+    },
+  },
+  {
     name: "chat-app-consent",
     seed: [],
     route: startChatAppLogin,

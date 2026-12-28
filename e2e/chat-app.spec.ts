@@ -1,5 +1,7 @@
 import {
   Client,
+  OAuthError,
+  refreshAuthorization,
   StreamableHTTPClientTransport,
   UnauthorizedError,
   type OAuthClientProvider,
@@ -65,6 +67,13 @@ function createChatApp() {
       await client.connect(createTransport());
       return client;
     },
+    async refreshAccess(): Promise<void> {
+      tokens = await refreshAuthorization(discovery!.authorizationServerUrl, {
+        metadata: discovery!.authorizationServerMetadata,
+        clientInformation: { client_id: OAUTH_CLIENT_ID },
+        refreshToken: tokens!.refresh_token!,
+      });
+    },
   };
 }
 
@@ -80,7 +89,7 @@ async function waitForCallback(page: Page): Promise<URLSearchParams> {
   return new URL(page.url()).searchParams;
 }
 
-test("a chat app connects after signup and login, and can then use a tool", async ({
+test("a chat app connects after signup and login, can use a tool, and loses access when disconnected", async ({
   page,
 }) => {
   const email = `e2e-chat-app-${Date.now()}@example.com`;
@@ -117,4 +126,14 @@ test("a chat app connects after signup and login, and can then use a tool", asyn
   // Approved once, so connecting again skips the question.
   await page.goto(await createChatApp().startLogin());
   expect((await waitForCallback(page)).get("code")).toBeTruthy();
+
+  await chatApp.refreshAccess();
+  await page.goto("/account");
+  await page.getByRole("button", { name: "Disconnect all chat apps" }).click();
+  await expect(page.getByText("All chat apps disconnected.")).toBeVisible();
+  await expect(chatApp.refreshAccess()).rejects.toThrow(OAuthError);
+
+  // Connecting again needs a new approval.
+  await page.goto(await createChatApp().startLogin());
+  await expect(page.getByRole("button", { name: "Approve" })).toBeVisible();
 });
