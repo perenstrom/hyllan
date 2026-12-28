@@ -22,6 +22,11 @@ export function bucketKey(bucket: Pick<PantryItemBucket, "locationId">) {
   return bucket.locationId ?? UNASSIGNED_KEY;
 }
 
+// Zero when the item has no unassigned row.
+export function unassignedQuantity(buckets: PantryItemBucket[]): string {
+  return buckets.find((bucket) => bucket.locationId === null)?.quantity ?? "0";
+}
+
 // The buckets an item's row-expansion UI should treat as "holding
 // quantity": every bucket with a positive amount, unassigned always last
 // regardless of amount. An item with nothing positive anywhere (freshly
@@ -31,12 +36,11 @@ export function bucketKey(bucket: Pick<PantryItemBucket, "locationId">) {
 export function activeBuckets(buckets: PantryItemBucket[]): PantryItemBucket[] {
   const positive = buckets.filter((bucket) => Number(bucket.quantity) > 0);
   if (positive.length === 0) {
-    const unassigned = buckets.find((bucket) => bucket.locationId === null);
     return [
       {
         locationId: null,
         locationName: null,
-        quantity: unassigned?.quantity ?? "0",
+        quantity: unassignedQuantity(buckets),
       },
     ];
   }

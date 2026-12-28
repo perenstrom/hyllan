@@ -4,7 +4,7 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import * as schema from "@/db/schema";
 import { pantryItems } from "@/db/schema";
 import { isUniqueViolation } from "./db-errors";
-import type { PantryItemBucket } from "./location";
+import { unassignedQuantity, type PantryItemBucket } from "./location";
 import type { PantryItemFormInput, PantryItemUnit } from "./pantry-item";
 import {
   filterPantryItemsByStatus,
@@ -336,10 +336,9 @@ export async function consumePantryItemQuantity<
 
     // Safe to check before writing: every bucket write takes the item's lock.
     const quantities = await fetchItemQuantities(tx, [item.id]);
-    const unassigned = quantities
-      .get(item.id)
-      ?.buckets.find((bucket) => bucket.locationId === null);
-    const available = unassigned?.quantity ?? "0";
+    const available = unassignedQuantity(
+      quantities.get(item.id)?.buckets ?? [],
+    );
     if (Number(amount) > Number(available)) {
       throw new PantryItemInsufficientQuantityError(
         item.name,
