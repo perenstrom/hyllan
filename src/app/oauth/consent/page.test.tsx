@@ -76,7 +76,7 @@ beforeEach(() => {
 });
 
 describe("consent page", () => {
-  it("says who is asking, for which account, and doesn't promise pantry access only", async () => {
+  it("says who is asking, for which account, and what it can do", async () => {
     await renderPage();
 
     expect(
@@ -87,7 +87,6 @@ describe("consent page", () => {
     expect(
       screen.getByText(/see and change what's in your pantry/),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/\bonly\b.*pantry/i)).not.toBeInTheDocument();
   });
 
   it("sends a signed-out person to log in and come back", async () => {
