@@ -110,6 +110,21 @@ function matchesNameInHousehold(householdId: string, normalizedName: string) {
   );
 }
 
+// Row-locks the household's item with this name for the rest of the
+// transaction.
+async function lockItemByName<TQueryResult extends PgQueryResultHKT>(
+  tx: Database<TQueryResult>,
+  householdId: string,
+  normalizedName: string,
+) {
+  const [item] = await tx
+    .select()
+    .from(pantryItems)
+    .where(matchesNameInHousehold(householdId, normalizedName))
+    .for("update");
+  return item;
+}
+
 // Unit carries no conversion behavior (CONTEXT.md) — merging into an
 // existing item only happens when the add's unit matches the existing
 // item's unit; a name match with a different unit rejects the add (ADR
@@ -123,12 +138,7 @@ async function mergeIntoExistingItem<TQueryResult extends PgQueryResultHKT>(
   locationId: string | null,
 ) {
   return db.transaction(async (tx) => {
-    const [existing] = await tx
-      .select()
-      .from(pantryItems)
-      .where(matchesNameInHousehold(householdId, normalizedName))
-      .for("update");
-
+    const existing = await lockItemByName(tx, householdId, normalizedName);
     if (!existing) {
       return undefined;
     }
