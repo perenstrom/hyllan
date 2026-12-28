@@ -4,9 +4,12 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import * as schema from "@/db/schema";
 import { pantryItems } from "@/db/schema";
 import { isUniqueViolation } from "./db-errors";
-import type { PantryItemBucket } from "./location";
+import { unassignedQuantity, type PantryItemBucket } from "./location";
 import type { PantryItemFormInput, PantryItemUnit } from "./pantry-item";
-import { normalizePantryItemName } from "./pantry-item";
+import {
+  filterPantryItemsByStatus,
+  normalizePantryItemName,
+} from "./pantry-item";
 import {
   adjustBucket,
   fetchItemQuantities,
@@ -57,6 +60,22 @@ export async function listPantryItems<TQueryResult extends PgQueryResultHKT>(
   );
 
   return items.map((item) => withLocations(item, quantities.get(item.id)));
+}
+
+// What needs restocking (CONTEXT.md "Stock status"): Low stock and Out of
+// stock, but not Empty, which the household doesn't restock.
+export async function listPantryItemsToRestock<
+  TQueryResult extends PgQueryResultHKT,
+>(
+  db: Database<TQueryResult>,
+  householdId: string,
+): Promise<PantryItemWithLocations[]> {
+  return filterPantryItemsByStatus(await listPantryItems(db, householdId), {
+    "in-stock": false,
+    "low-stock": true,
+    "out-of-stock": true,
+    empty: false,
+  });
 }
 
 // Scopes a query to one item within one household, so an item id from
@@ -110,6 +129,21 @@ function matchesNameInHousehold(householdId: string, normalizedName: string) {
   );
 }
 
+// Row-locks the household's item with this name for the rest of the
+// transaction.
+async function lockItemByName<TQueryResult extends PgQueryResultHKT>(
+  tx: Database<TQueryResult>,
+  householdId: string,
+  normalizedName: string,
+) {
+  const [item] = await tx
+    .select()
+    .from(pantryItems)
+    .where(matchesNameInHousehold(householdId, normalizedName))
+    .for("update");
+  return item;
+}
+
 // Unit carries no conversion behavior (CONTEXT.md) — merging into an
 // existing item only happens when the add's unit matches the existing
 // item's unit; a name match with a different unit rejects the add (ADR
@@ -123,12 +157,7 @@ async function mergeIntoExistingItem<TQueryResult extends PgQueryResultHKT>(
   locationId: string | null,
 ) {
   return db.transaction(async (tx) => {
-    const [existing] = await tx
-      .select()
-      .from(pantryItems)
-      .where(matchesNameInHousehold(householdId, normalizedName))
-      .for("update");
-
+    const existing = await lockItemByName(tx, householdId, normalizedName);
     if (!existing) {
       return undefined;
     }
@@ -265,6 +294,67 @@ export async function adjustPantryItemQuantity<
       item: withLocations(item, adjusted),
       appliedDelta: adjusted.appliedDelta,
     };
+  });
+}
+
+export class PantryItemNotFoundError extends Error {
+  constructor(public readonly requestedName: string) {
+    super();
+  }
+}
+
+export class PantryItemInsufficientQuantityError extends Error {
+  constructor(
+    public readonly itemName: string,
+    public readonly unit: PantryItemUnit,
+    public readonly available: string,
+  ) {
+    super();
+  }
+}
+
+// Takes `amount` from the unassigned bucket of the item with this name.
+// Rejects taking more than the bucket holds, where every other removal
+// floors at zero (ADR 0010).
+export async function consumePantryItemQuantity<
+  TQueryResult extends PgQueryResultHKT,
+>(
+  db: Database<TQueryResult>,
+  householdId: string,
+  name: string,
+  amount: string,
+): Promise<PantryItemWithLocations> {
+  return db.transaction(async (tx) => {
+    const item = await lockItemByName(
+      tx,
+      householdId,
+      normalizePantryItemName(name),
+    );
+    if (!item) {
+      throw new PantryItemNotFoundError(name);
+    }
+
+    // Safe to check before writing: every bucket write takes the item's lock.
+    const quantities = await fetchItemQuantities(tx, [item.id]);
+    const available = unassignedQuantity(
+      quantities.get(item.id)?.buckets ?? [],
+    );
+    if (Number(amount) > Number(available)) {
+      throw new PantryItemInsufficientQuantityError(
+        item.name,
+        item.unit,
+        available,
+      );
+    }
+
+    const adjusted = await adjustBucket(
+      tx,
+      householdId,
+      item.id,
+      null,
+      `-${amount}`,
+    );
+    return withLocations(item, adjusted);
   });
 }
 

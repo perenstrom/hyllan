@@ -6,7 +6,7 @@ import { db } from "@/db/client";
 import { requireSessionClaims } from "@/lib/auth";
 import { listItemBarcodeRegistrations } from "@/lib/barcode-registrations";
 import { getHouseholdForUser } from "@/lib/household";
-import { activeBuckets } from "@/lib/location";
+import { activeBuckets, unassignedQuantity } from "@/lib/location";
 import { listLocations } from "@/lib/locations";
 import { getPantryItem } from "@/lib/pantry-items";
 import type { PantryItemWithLocations } from "@/lib/pantry-items";
@@ -28,8 +28,7 @@ function defaultEditBucket(item: PantryItemWithLocations) {
   if (buckets.length === 1) {
     return { locationId: buckets[0].locationId, quantity: buckets[0].quantity };
   }
-  const unassigned = item.buckets.find((bucket) => bucket.locationId === null);
-  return { locationId: null, quantity: unassigned?.quantity ?? "0" };
+  return { locationId: null, quantity: unassignedQuantity(item.buckets) };
 }
 
 export default async function EditItemPage({ params }: Props) {
