@@ -1,3 +1,7 @@
+import {
+  isAuthSessionMissingError,
+  type AuthError,
+} from "@supabase/supabase-js";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
@@ -27,4 +31,12 @@ export async function requireSessionClaims({ next = "/" } = {}) {
     redirect(withNextPath("/login", next));
   }
   return { supabase, claims };
+}
+
+// For when GoTrue has ended the session or lost the account, though the
+// session's token still looks valid here.
+export function redirectIfSessionGone(error: AuthError, next: string): void {
+  if (isAuthSessionMissingError(error) || error.code === "user_not_found") {
+    redirect(withNextPath("/login", next));
+  }
 }
