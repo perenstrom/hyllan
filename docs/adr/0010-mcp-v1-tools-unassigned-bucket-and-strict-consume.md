@@ -1,6 +1,6 @@
 # The v1 MCP tools ignore Locations, and consuming too much is rejected rather than floored
 
-The planned MCP server (not built yet; auth is in [ADR 0009](0009-mcp-auth-via-gotrue-oauth-shared-client.md)) exposes four tools: `list_pantry_items`, `list_items_to_restock`, `add_pantry_item_quantity` and `consume_pantry_item_quantity`. They call the existing household-scoped functions in `src/lib` directly. There is no separate domain or service namespace, because those functions already take an explicit `householdId` and enforce the domain rules.
+The MCP server (auth is in [ADR 0009](0009-mcp-auth-via-gotrue-oauth-shared-client.md)) exposes four tools: `list_pantry_items`, `list_items_to_restock`, `add_pantry_item_quantity` and `consume_pantry_item_quantity`. They call the existing household-scoped functions in `src/lib` directly. There is no separate domain or service namespace, because those functions already take an explicit `householdId` and enforce the domain rules.
 
 Tools address a pantry item by name, case-insensitively, since a chat client has a name and not an internal id. Consuming more than is available fails with an error that states the available amount, unlike every other removal in the app, which floors at zero: a chat client told "done" after a silent floor would report something untrue to the household. An unknown name on consume is also an error. Adding keeps the rules of [ADR 0001](0001-pantry-item-name-uniqueness.md): an unknown name creates the item, and a unit mismatch is rejected.
 

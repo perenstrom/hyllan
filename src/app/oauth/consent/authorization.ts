@@ -1,12 +1,6 @@
-import {
-  isAuthSessionMissingError,
-  type AuthError,
-  type AuthOAuthServerApi,
-} from "@supabase/supabase-js";
-import { redirect } from "next/navigation";
+import type { AuthError, AuthOAuthServerApi } from "@supabase/supabase-js";
 
-import { requireSessionClaims } from "@/lib/auth";
-import { withNextPath } from "@/lib/next-path";
+import { redirectIfSessionGone, requireSessionClaims } from "@/lib/auth";
 
 type Result<T> = { data: T; error: null } | { data: null; error: AuthError };
 
@@ -35,10 +29,7 @@ export async function callPendingAuthorization<T>(
     return data;
   }
 
-  // The session or account is gone, though its token still looks valid here.
-  if (isAuthSessionMissingError(error) || error.code === "user_not_found") {
-    redirect(withNextPath("/login", next));
-  }
+  redirectIfSessionGone(error, next);
   if (isNoLongerPending(error)) {
     return undefined;
   }
