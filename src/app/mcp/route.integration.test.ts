@@ -6,6 +6,7 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import {
@@ -20,14 +21,15 @@ import {
 } from "vitest";
 
 import * as schema from "@/db/schema";
-import { households } from "@/db/schema";
+import { households, pantryItems } from "@/db/schema";
 import { addLocation } from "@/lib/locations";
-import { addPantryItem } from "@/lib/pantry-items";
+import { addPantryItem, type AddPantryItemInput } from "@/lib/pantry-items";
 import { mintAccessToken } from "@/lib/testing/mock-session";
 import { createSigningKey, type SigningKey } from "@/lib/testing/oauth-tokens";
 
 const USER_ID = "11111111-1111-1111-1111-111111111111";
 const OTHER_USER_ID = "22222222-2222-2222-2222-222222222222";
+const WRITER_USER_ID = "33333333-3333-3333-3333-333333333333";
 const APP_ORIGIN = "https://app.example.com";
 const MCP_URL = `${APP_ORIGIN}/mcp`;
 const KEYS_URL = "http://auth:9999/.well-known/jwks.json";
@@ -55,6 +57,7 @@ describe("/mcp", () => {
   let getMetadata: () => Response;
   let householdId: string;
   let otherHouseholdId: string;
+  let writerHouseholdId: string;
 
   beforeAll(async () => {
     // GoTrue owns and migrates auth.users itself — see
@@ -62,17 +65,23 @@ describe("/mcp", () => {
     await pglite.exec(`
       CREATE SCHEMA auth;
       CREATE TABLE auth.users (id uuid PRIMARY KEY);
-      INSERT INTO auth.users (id) VALUES ('${USER_ID}'), ('${OTHER_USER_ID}');
+      INSERT INTO auth.users (id) VALUES
+        ('${USER_ID}'), ('${OTHER_USER_ID}'), ('${WRITER_USER_ID}');
     `);
     await migrate(db, {
       migrationsFolder: path.join(process.cwd(), "drizzle"),
     });
-    const [household, otherHousehold] = await db
+    const [household, otherHousehold, writerHousehold] = await db
       .insert(households)
-      .values([{ userId: USER_ID }, { userId: OTHER_USER_ID }])
+      .values([
+        { userId: USER_ID },
+        { userId: OTHER_USER_ID },
+        { userId: WRITER_USER_ID },
+      ])
       .returning();
     householdId = household.id;
     otherHouseholdId = otherHousehold.id;
+    writerHouseholdId = writerHousehold.id;
 
     const fridge = await addLocation(db, household.id, "Fridge");
     const seed = [
@@ -236,6 +245,251 @@ describe("/mcp", () => {
     );
   });
 
+  describe("list_items_to_restock", () => {
+    it("returns Low stock and Out of stock items in the pantry's order", async () => {
+      const client = await connect(
+        await signingKey.signToken({ sub: USER_ID }),
+      );
+
+      const result = await client.callTool({ name: "list_items_to_restock" });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual({
+        items: [
+          {
+            name: "Milk",
+            quantity: 0.5,
+            unit: "l",
+            minimumQuantity: 2,
+            status: "low-stock",
+          },
+          {
+            name: "Eggs",
+            quantity: 0,
+            unit: "count",
+            minimumQuantity: 6,
+            status: "out-of-stock",
+          },
+        ],
+      });
+    });
+  });
+
+  describe("changing the pantry", () => {
+    let client: Client;
+
+    beforeEach(async () => {
+      await db
+        .delete(pantryItems)
+        .where(eq(pantryItems.householdId, writerHouseholdId));
+      client = await connect(
+        await signingKey.signToken({ sub: WRITER_USER_ID }),
+      );
+    });
+
+    function track(item: AddPantryItemInput) {
+      return addPantryItem(db, writerHouseholdId, item);
+    }
+
+    function add(args: Record<string, unknown>) {
+      return client.callTool({
+        name: "add_pantry_item_quantity",
+        arguments: args,
+      });
+    }
+
+    function consume(args: Record<string, unknown>) {
+      return client.callTool({
+        name: "consume_pantry_item_quantity",
+        arguments: args,
+      });
+    }
+
+    async function listItems() {
+      const result = await client.callTool({ name: "list_pantry_items" });
+      return (result.structuredContent as { items: unknown[] }).items;
+    }
+
+    function expectOneLogLine(tool: string, outcome: string) {
+      expect(mocks.log.info.mock.calls).toEqual([
+        [
+          {
+            tool,
+            householdId: writerHouseholdId,
+            durationMs: expect.any(Number),
+            outcome,
+          },
+          "mcp: tool call",
+        ],
+      ]);
+      expect(mocks.log.warn).not.toHaveBeenCalled();
+      expect(mocks.log.error).not.toHaveBeenCalled();
+      expect(mocks.captureException).not.toHaveBeenCalled();
+    }
+
+    it.each(["add_pantry_item_quantity", "consume_pantry_item_quantity"])(
+      "%s warns that repeating a call counts twice",
+      async (name) => {
+        const { tools } = await client.listTools();
+
+        const tool = tools.find((tool) => tool.name === name);
+        expect(tool?.annotations).toMatchObject({
+          readOnlyHint: false,
+          idempotentHint: false,
+        });
+        expect(tool?.description).toMatch(
+          /check list_pantry_items before repeating/i,
+        );
+      },
+    );
+
+    describe("add_pantry_item_quantity", () => {
+      it("creates an unknown item in count, with no minimum quantity", async () => {
+        const result = await add({ name: " Eggs ", amount: 6 });
+
+        const eggs = {
+          name: "Eggs",
+          quantity: 6,
+          unit: "count",
+          minimumQuantity: null,
+          status: "in-stock",
+        };
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toEqual(eggs);
+        expectOneLogLine("add_pantry_item_quantity", "ok");
+        expect(await listItems()).toEqual([eggs]);
+      });
+
+      it("adds to an item the household already tracks", async () => {
+        await track({
+          name: "Milk",
+          quantity: "0.1",
+          unit: "l",
+          minimumQuantity: "2",
+        });
+
+        const result = await add({ name: "milk", amount: 0.2, unit: "l" });
+
+        expect(result.structuredContent).toEqual({
+          name: "Milk",
+          quantity: 0.3,
+          unit: "l",
+          minimumQuantity: 2,
+          status: "low-stock",
+        });
+      });
+
+      it("rejects another unit than the item's, changing nothing", async () => {
+        await track({ name: "Rice", quantity: "2", unit: "kg" });
+
+        const result = await add({ name: "rice", amount: 500, unit: "g" });
+
+        expect(result).toMatchObject({
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: "Rice is already tracked in kg. Enter this amount in kg, or edit the item in the app to change its unit.",
+            },
+          ],
+        });
+        expectOneLogLine("add_pantry_item_quantity", "unit-mismatch");
+        expect(await listItems()).toMatchObject([{ quantity: 2, unit: "kg" }]);
+      });
+    });
+
+    describe("consume_pantry_item_quantity", () => {
+      it("returns the item with what is left", async () => {
+        await track({
+          name: "Milk",
+          quantity: "2.5",
+          unit: "l",
+          minimumQuantity: "2",
+        });
+
+        const result = await consume({ name: "MILK", amount: 1 });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toEqual({
+          name: "Milk",
+          quantity: 1.5,
+          unit: "l",
+          minimumQuantity: 2,
+          status: "low-stock",
+        });
+        expectOneLogLine("consume_pantry_item_quantity", "ok");
+      });
+
+      it("rejects more than is available, changing nothing", async () => {
+        await track({ name: "Milk", quantity: "0.50", unit: "l" });
+
+        const result = await consume({ name: "milk", amount: 1 });
+
+        expect(result).toMatchObject({
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: "Only 0.5 l of Milk available to consume. If more is shown in the app, some of it may be assigned to a Location and isn't reachable from here — adjust it in the app instead.",
+            },
+          ],
+        });
+        expectOneLogLine(
+          "consume_pantry_item_quantity",
+          "insufficient-quantity",
+        );
+        expect(await listItems()).toMatchObject([{ quantity: 0.5 }]);
+      });
+
+      it("leaves the unit out of the available amount for an item in count", async () => {
+        await track({ name: "Eggs", quantity: "3", unit: "count" });
+
+        const result = await consume({ name: "Eggs", amount: 4 });
+
+        expect(JSON.stringify(result.content)).toContain(
+          "Only 3 of Eggs available to consume.",
+        );
+      });
+
+      it("rejects an unknown name", async () => {
+        const result = await consume({ name: "Caviar", amount: 1 });
+
+        expect(result).toMatchObject({
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: "No pantry item named 'Caviar'. Check the name and try again.",
+            },
+          ],
+        });
+        expectOneLogLine("consume_pantry_item_quantity", "not-found");
+      });
+    });
+
+    it.each([
+      ["a blank name", { name: "  ", amount: 1 }, "Name is required."],
+      [
+        "a zero amount",
+        { name: "Rice", amount: 0 },
+        "Amount must be a positive number.",
+      ],
+      [
+        "a negative amount",
+        { name: "Rice", amount: -1 },
+        "Amount must be a positive number.",
+      ],
+    ])("turns away %s", async (_, args, message) => {
+      await track({ name: "Rice", quantity: "2", unit: "count" });
+
+      for (const result of [await add(args), await consume(args)]) {
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain(message);
+      }
+      expect(await listItems()).toMatchObject([{ name: "Rice", quantity: 2 }]);
+    });
+  });
+
   describe("logging tool calls", () => {
     it("logs one line per call, without saying who called or what was returned", async () => {
       const client = await connect(
@@ -349,6 +603,61 @@ describe("/mcp", () => {
       const recorded = everythingRecorded();
       expect(recorded).toContain("pantry is unreadable");
       for (const leak of ["Rice", "Failing row", "params", USER_ID]) {
+        expect(recorded).not.toContain(leak);
+        expect(JSON.stringify(result)).not.toContain(leak);
+      }
+    });
+
+    it("keeps pantry data in too when a write fails, and says the change may have been saved", async () => {
+      await pglite.exec(`
+        CREATE FUNCTION fail_writing() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE EXCEPTION 'pantry is unwritable' USING
+            ERRCODE = 'XX001',
+            DETAIL = 'Failing row contains (' || NEW.name || ').';
+        END $$;
+        CREATE TRIGGER fail_writing BEFORE INSERT ON pantry_items
+          FOR EACH ROW EXECUTE FUNCTION fail_writing();
+      `);
+      let result;
+      try {
+        const client = await connect(
+          await signingKey.signToken({ sub: WRITER_USER_ID }),
+        );
+        result = await client.callTool({
+          name: "add_pantry_item_quantity",
+          arguments: { name: "Truffles", amount: 7531 },
+        });
+      } finally {
+        await pglite.exec(`
+          DROP TRIGGER fail_writing ON pantry_items;
+          DROP FUNCTION fail_writing;
+        `);
+      }
+
+      expect(result).toMatchObject({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "Something went wrong in Hyllan. The change may or may not have been saved. Check list_pantry_items before trying again.",
+          },
+        ],
+      });
+      expect(mocks.log.error.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            tool: "add_pantry_item_quantity",
+            outcome: "unexpected",
+          }),
+          "mcp: tool call",
+        ],
+      ]);
+      expect(mocks.captureException).toHaveBeenCalledOnce();
+
+      const recorded = everythingRecorded();
+      expect(recorded).toContain("pantry is unwritable");
+      for (const leak of ["Truffles", "7531", "Failing row", "params"]) {
         expect(recorded).not.toContain(leak);
         expect(JSON.stringify(result)).not.toContain(leak);
       }

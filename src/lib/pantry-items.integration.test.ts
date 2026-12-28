@@ -11,10 +11,14 @@ import { addLocation } from "./locations";
 import {
   addPantryItem,
   adjustPantryItemQuantity,
+  consumePantryItemQuantity,
   deletePantryItem,
   DuplicatePantryItemNameError,
   getPantryItem,
   listPantryItems,
+  listPantryItemsToRestock,
+  PantryItemInsufficientQuantityError,
+  PantryItemNotFoundError,
   PantryItemUnitMismatchError,
   updatePantryItem,
 } from "./pantry-items";
@@ -616,6 +620,186 @@ describe("adjustPantryItemQuantity", () => {
     );
 
     expect(result).toBeUndefined();
+    expect(
+      (await getPantryItem(db, otherHousehold.id, item.id))?.quantity,
+    ).toBe("2");
+  });
+});
+
+describe("listPantryItemsToRestock", () => {
+  let client: PGlite;
+  let db: Awaited<ReturnType<typeof createTestDb>>["db"];
+  let householdId: string;
+
+  beforeAll(async () => {
+    ({ client, db, householdId } = await createTestDb());
+  });
+
+  afterAll(async () => {
+    await client.close();
+  });
+
+  it("lists Low stock and Out of stock items by creation, leaving out In stock and Empty ones", async () => {
+    const seed = [
+      { name: "Eggs", quantity: "0", minimumQuantity: "6" },
+      { name: "Rice", quantity: "1", minimumQuantity: "1" },
+      { name: "Saffron", quantity: "0" },
+      { name: "Milk", quantity: "0.5", minimumQuantity: "2" },
+      { name: "Salt", quantity: "1" },
+      { name: "Butter", quantity: "0", minimumQuantity: "1" },
+    ];
+    for (const item of seed) {
+      await addPantryItem(db, householdId, { ...item, unit: "count" });
+    }
+
+    const items = await listPantryItemsToRestock(db, householdId);
+
+    expect(items.map((item) => item.name)).toEqual(["Eggs", "Milk", "Butter"]);
+  });
+});
+
+describe("consumePantryItemQuantity", () => {
+  let client: PGlite;
+  let db: Awaited<ReturnType<typeof createTestDb>>["db"];
+  let householdId: string;
+
+  beforeAll(async () => {
+    ({ client, db, householdId } = await createTestDb());
+  });
+
+  beforeEach(async () => {
+    await db.delete(pantryItems);
+    await db.delete(locations);
+  });
+
+  afterAll(async () => {
+    await client.close();
+  });
+
+  function addRice(quantity: string, locationId?: string) {
+    return addPantryItem(db, householdId, {
+      name: "Rice",
+      quantity,
+      unit: "kg",
+      locationId,
+    });
+  }
+
+  it("finds the item by name regardless of case and surrounding space", async () => {
+    const item = await addRice("2");
+
+    const consumed = await consumePantryItemQuantity(
+      db,
+      householdId,
+      " rICE ",
+      "0.5",
+    );
+
+    expect(consumed).toMatchObject({
+      id: item.id,
+      name: "Rice",
+      quantity: "1.5",
+    });
+  });
+
+  it("can take everything that is available, keeping the item", async () => {
+    await addRice("0.1");
+    await addRice("0.2");
+
+    const consumed = await consumePantryItemQuantity(
+      db,
+      householdId,
+      "Rice",
+      "0.3",
+    );
+
+    expect(Number(consumed.quantity)).toBe(0);
+    expect(await listPantryItems(db, householdId)).toHaveLength(1);
+  });
+
+  it("takes only from the unassigned bucket", async () => {
+    const fridge = await addLocation(db, householdId, "Fridge");
+    await addRice("2");
+    await addRice("5", fridge.id);
+
+    const consumed = await consumePantryItemQuantity(
+      db,
+      householdId,
+      "Rice",
+      "2",
+    );
+
+    expect(consumed.quantity).toBe("5");
+    expect(consumed.buckets).toContainEqual({
+      locationId: fridge.id,
+      locationName: "Fridge",
+      quantity: "5",
+    });
+  });
+
+  it("rejects more than the unassigned bucket holds, changing nothing", async () => {
+    const fridge = await addLocation(db, householdId, "Fridge");
+    const item = await addRice("2");
+    await addRice("5", fridge.id);
+
+    const error = await consumePantryItemQuantity(
+      db,
+      householdId,
+      "rice",
+      "3",
+    ).catch((error) => error);
+
+    expect(error).toBeInstanceOf(PantryItemInsufficientQuantityError);
+    expect(error).toMatchObject({
+      itemName: "Rice",
+      unit: "kg",
+      available: "2",
+    });
+    expect((await getPantryItem(db, householdId, item.id))?.quantity).toBe("7");
+  });
+
+  it("has nothing available when all of the item is at Locations", async () => {
+    const fridge = await addLocation(db, householdId, "Fridge");
+    await addRice("5", fridge.id);
+
+    await expect(
+      consumePantryItemQuantity(db, householdId, "Rice", "1"),
+    ).rejects.toMatchObject({ available: "0" });
+  });
+
+  it("doesn't let simultaneous consumes together take more than is available", async () => {
+    const item = await addRice("5");
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 4 }, () =>
+        consumePantryItemQuantity(db, householdId, "Rice", "2"),
+      ),
+    );
+
+    expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(
+      2,
+    );
+    expect((await getPantryItem(db, householdId, item.id))?.quantity).toBe("1");
+  });
+
+  it("rejects a name only another household tracks", async () => {
+    const [otherUser] = await db
+      .insert(schema.authUsers)
+      .values({ id: "88888888-8888-8888-8888-888888888888" })
+      .returning();
+    const [otherHousehold] = await db
+      .insert(households)
+      .values({ userId: otherUser.id })
+      .returning();
+    const item = await addPantryItem(db, otherHousehold.id, {
+      name: "Rice",
+      quantity: "2",
+      unit: "kg",
+    });
+
+    await expect(
+      consumePantryItemQuantity(db, householdId, "Rice", "1"),
+    ).rejects.toBeInstanceOf(PantryItemNotFoundError);
     expect(
       (await getPantryItem(db, otherHousehold.id, item.id))?.quantity,
     ).toBe("2");

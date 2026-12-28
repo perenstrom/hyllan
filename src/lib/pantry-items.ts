@@ -6,7 +6,10 @@ import { pantryItems } from "@/db/schema";
 import { isUniqueViolation } from "./db-errors";
 import type { PantryItemBucket } from "./location";
 import type { PantryItemFormInput, PantryItemUnit } from "./pantry-item";
-import { normalizePantryItemName } from "./pantry-item";
+import {
+  filterPantryItemsByStatus,
+  normalizePantryItemName,
+} from "./pantry-item";
 import {
   adjustBucket,
   fetchItemQuantities,
@@ -57,6 +60,22 @@ export async function listPantryItems<TQueryResult extends PgQueryResultHKT>(
   );
 
   return items.map((item) => withLocations(item, quantities.get(item.id)));
+}
+
+// What needs restocking (CONTEXT.md "Stock status"): Low stock and Out of
+// stock, but not Empty, which the household doesn't restock.
+export async function listPantryItemsToRestock<
+  TQueryResult extends PgQueryResultHKT,
+>(
+  db: Database<TQueryResult>,
+  householdId: string,
+): Promise<PantryItemWithLocations[]> {
+  return filterPantryItemsByStatus(await listPantryItems(db, householdId), {
+    "in-stock": false,
+    "low-stock": true,
+    "out-of-stock": true,
+    empty: false,
+  });
 }
 
 // Scopes a query to one item within one household, so an item id from
@@ -275,6 +294,68 @@ export async function adjustPantryItemQuantity<
       item: withLocations(item, adjusted),
       appliedDelta: adjusted.appliedDelta,
     };
+  });
+}
+
+export class PantryItemNotFoundError extends Error {
+  constructor(public readonly requestedName: string) {
+    super();
+  }
+}
+
+export class PantryItemInsufficientQuantityError extends Error {
+  constructor(
+    public readonly itemName: string,
+    public readonly unit: PantryItemUnit,
+    public readonly available: string,
+  ) {
+    super();
+  }
+}
+
+// Takes `amount` from the unassigned bucket of the item with this name.
+// Rejects taking more than the bucket holds, where every other removal
+// floors at zero (ADR 0010).
+export async function consumePantryItemQuantity<
+  TQueryResult extends PgQueryResultHKT,
+>(
+  db: Database<TQueryResult>,
+  householdId: string,
+  name: string,
+  amount: string,
+): Promise<PantryItemWithLocations> {
+  return db.transaction(async (tx) => {
+    const item = await lockItemByName(
+      tx,
+      householdId,
+      normalizePantryItemName(name),
+    );
+    if (!item) {
+      throw new PantryItemNotFoundError(name);
+    }
+
+    // Safe to check before writing: every bucket write takes the item's lock.
+    const quantities = await fetchItemQuantities(tx, [item.id]);
+    const unassigned = quantities
+      .get(item.id)
+      ?.buckets.find((bucket) => bucket.locationId === null);
+    const available = unassigned?.quantity ?? "0";
+    if (Number(amount) > Number(available)) {
+      throw new PantryItemInsufficientQuantityError(
+        item.name,
+        item.unit,
+        available,
+      );
+    }
+
+    const adjusted = await adjustBucket(
+      tx,
+      householdId,
+      item.id,
+      null,
+      `-${amount}`,
+    );
+    return withLocations(item, adjusted);
   });
 }
 
